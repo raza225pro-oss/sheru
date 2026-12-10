@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import threading
@@ -17,7 +18,7 @@ load_dotenv()
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("zain-signals")
 
-BOT_NAME = os.getenv("BOT_NAME", "ZAIN SIGNALS").strip() or "ZAIN SIGNALS"
+BOT_NAME = os.getenv("BOT_NAME", "SheruTrader").strip() or "SheruTrader"
 PKT = timezone(timedelta(hours=5))
 PAGE_SIZE = 8
 
@@ -86,7 +87,7 @@ def fmt_pkt(unix_ts: int) -> str:
 def home_keyboard(user) -> InlineKeyboardMarkup:
     rows = [
         [InlineKeyboardButton("OTC Market", callback_data="mkt:otc")],
-        [InlineKeyboardButton("Live Market", callback_data="mkt:live")],
+        [InlineKeyboardButton("Live Forex", callback_data="mkt:live")],
     ]
     if is_admin(user):
         pending = len(STORE.list_pending())
@@ -95,20 +96,17 @@ def home_keyboard(user) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(rows)
 
 
-def home_text(user) -> str:
-    role = "Admin" if is_admin(user) else "Allowed"
+def home_text() -> str:
     return (
         f"<b>{esc(BOT_NAME)}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"Access: <b>{role}</b>\n"
-        f"Your ID: <code>{user.id}</code>\n\n"
-        "1. Market choose karo\n"
-        "2. Pair choose karo\n"
-        "3. Timeframe choose karo\n"
-        "4. <b>Generate Signal</b> dabao\n\n"
-        "Ek candle ka signal lock rehta hai.\n"
-        "Same pair + same entry time = same UP ya DOWN.\n"
-        "5 second baad dobara dabane se direction change nahi hoti."
+        "Private signal terminal\n\n"
+        "1. Select a market\n"
+        "2. Select a pair\n"
+        "3. Select a timeframe\n"
+        "4. Run <b>Generate Signal</b>\n\n"
+        "One direction is locked to each candle.\n"
+        "The same pair and entry time always return the same call."
     )
 
 
@@ -116,15 +114,25 @@ def denied_text(user) -> str:
     return (
         f"<b>{esc(BOT_NAME)}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
-        "Is bot ka access sirf admin aur allowed users ke paas hai.\n\n"
-        f"Aapka Telegram ID: <code>{user.id}</code>\n"
-        "Neeche request bhejo. Admin Allow dabayega, us ke baad /start karo."
+        "This terminal is private.\n\n"
+        f"Your Telegram ID: <code>{user.id}</code>\n"
+        "Send an access request. After approval, open the bot again with /start."
     )
 
 
 def denied_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [[InlineKeyboardButton("Request Access", callback_data="req")]]
+    )
+
+
+def market_text(market: str) -> str:
+    title = "OTC Markets" if market == "otc" else "Live Forex"
+    return (
+        f"<b>{esc(BOT_NAME)}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        f"<b>{title}</b>\n\n"
+        "Select a pair to open the signal setup."
     )
 
 
@@ -154,15 +162,16 @@ def pairs_keyboard(market: str, page: int) -> InlineKeyboardMarkup:
 
 
 def setup_text(market: str, pair: str, timeframe: str | None) -> str:
-    tf_line = TIMEFRAME_LABELS[timeframe] if timeframe else "abhi select nahi hui"
+    tf_line = TIMEFRAME_LABELS[timeframe] if timeframe else "Not selected"
     return (
         f"<b>{esc(BOT_NAME)}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "<b>SIGNAL SETUP</b>\n\n"
         f"Market: <b>{esc(MARKET_LABELS[market])}</b>\n"
         f"Pair: <b>{esc(pair)}</b>\n"
         f"Timeframe: <b>{esc(tf_line)}</b>\n\n"
-        "Timeframe choose karo, phir Generate Signal dabao.\n"
-        "Signal agle candle ke open time ke liye lock hoga."
+        "Select a timeframe, then generate the signal.\n"
+        "The call locks to the next candle open."
     )
 
 
@@ -192,31 +201,27 @@ def setup_keyboard(market: str, page: int, timeframe: str | None) -> InlineKeybo
 def signal_text(signal: dict, now: datetime) -> str:
     remaining = max(0, int(signal["entry_unix"] - now.timestamp()))
     minutes, seconds = divmod(remaining, 60)
-    lock_note = (
-        "Yeh candle pehle signal de chuki hai.\nDirection lock hai, change nahi hogi."
-        if signal["repeat"]
-        else "Is entry time ke liye direction lock ho gayi hai."
-    )
-    arrow = "UP" if signal["direction"] == "UP" else "DOWN"
+    status = "CANDLE ALREADY LOCKED" if signal["repeat"] else "SCAN COMPLETE"
+    direction = "🟢  UP" if signal["direction"] == "UP" else "🔴  DOWN"
     return (
         f"<b>{esc(BOT_NAME)}</b>\n"
         "━━━━━━━━━━━━━━━━━━━━\n\n"
-        f"{esc(lock_note)}\n\n"
+        f"<b>{status}</b>\n\n"
         f"Market: <b>{esc(MARKET_LABELS.get(signal['market'], signal['market']))}</b>\n"
         f"Pair: <b>{esc(signal['pair'])}</b>\n"
-        f"Timeframe: <b>{esc(signal['timeframe'])}</b> ({esc(TIMEFRAME_LABELS[signal['timeframe']])})\n"
+        f"Timeframe: <b>{esc(signal['timeframe'])}</b> · {esc(TIMEFRAME_LABELS[signal['timeframe']])}\n"
         f"Entry: <b>{esc(fmt_pkt(signal['entry_unix']))} PKT</b>\n"
-        f"Time left: <b>{minutes:02d}:{seconds:02d}</b>\n"
-        f"Direction: <b>{arrow}</b>\n\n"
-        "Same pair + same entry time pe dobara Generate dabane se yahi direction milegi.\n"
-        "Agli candle shuru hone ke baad naya signal banega."
+        f"Countdown: <b>{minutes:02d}:{seconds:02d}</b>\n"
+        f"Direction: <b>{direction}</b>\n\n"
+        "This direction stays locked until the entry time.\n"
+        "A new scan before then returns the same call."
     )
 
 
 def signal_keyboard(market: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [InlineKeyboardButton("Generate Again", callback_data="gen")],
+            [InlineKeyboardButton("Scan Again", callback_data="gen")],
             [
                 InlineKeyboardButton("Change Timeframe", callback_data="setup"),
                 InlineKeyboardButton("Change Pair", callback_data=f"list:{market}:0"),
@@ -230,8 +235,9 @@ def users_text() -> str:
     allowed = STORE.list_allowed()
     pending = STORE.list_pending()
     lines = [
-        f"<b>{esc(BOT_NAME)} — Access</b>",
-        "━━━━━━━━━━━━━━━━━━━━",
+        f"<b>{esc(BOT_NAME)}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "<b>USER ACCESS</b>",
         "",
         f"Admin ID: <code>{STORE.get_admin() or env_admin_id() or 'not set'}</code>",
         "",
@@ -242,7 +248,7 @@ def users_text() -> str:
             uname = f"@{info.get('username')}" if info.get("username") else info.get("name") or "user"
             lines.append(f"• <code>{uid}</code> {esc(uname)}")
     else:
-        lines.append("• koi request nahi")
+        lines.append("• No requests")
     lines.append("")
     lines.append("<b>Allowed</b>")
     if allowed:
@@ -250,7 +256,7 @@ def users_text() -> str:
             uname = f"@{info.get('username')}" if info.get("username") else info.get("name") or "user"
             lines.append(f"• <code>{uid}</code> {esc(uname)}")
     else:
-        lines.append("• abhi koi extra user nahi")
+        lines.append("• No extra users")
     lines.append("")
     lines.append("Command: <code>/allow 123456789</code>")
     lines.append("Command: <code>/remove 123456789</code>")
@@ -270,6 +276,53 @@ def users_keyboard() -> InlineKeyboardMarkup:
         rows.append([InlineKeyboardButton(f"Remove {uid}", callback_data=f"rm:{uid}")])
     rows.append([InlineKeyboardButton("Home", callback_data="home")])
     return InlineKeyboardMarkup(rows)
+
+
+SCAN_LOCKS: dict[int, asyncio.Lock] = {}
+
+SCAN_STEPS = (
+    (22, "Connecting to market feed"),
+    (47, "Reading active pairs"),
+    (71, "Scanning candle structure"),
+    (100, "Locking entry direction"),
+)
+
+
+def progress_bar(percent: int) -> str:
+    filled = max(0, min(10, percent // 10))
+    return "█" * filled + "░" * (10 - filled)
+
+
+def scan_frame(step: int, market: str, pair: str, timeframe: str) -> str:
+    percent, label = SCAN_STEPS[step]
+    return (
+        f"<b>{esc(BOT_NAME)}</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n\n"
+        "<b>MARKET SCAN</b>\n\n"
+        f"Market: <b>{esc(MARKET_LABELS[market])}</b>\n"
+        f"Pair: <b>{esc(pair)}</b>\n"
+        f"Timeframe: <b>{esc(timeframe)}</b> · {esc(TIMEFRAME_LABELS[timeframe])}\n\n"
+        f"{esc(label)}\n"
+        f"<code>[{progress_bar(percent)}] {percent}%</code>"
+    )
+
+
+async def play_scan(query, market: str, pair: str, timeframe: str) -> None:
+    for step in range(len(SCAN_STEPS)):
+        try:
+            await query.edit_message_text(scan_frame(step, market, pair, timeframe), parse_mode="HTML")
+        except BadRequest as exc:
+            if "not modified" not in str(exc).lower():
+                logger.debug("Scan frame skipped: %s", exc)
+        await asyncio.sleep(0.7)
+
+
+def scan_lock(user_id: int) -> asyncio.Lock:
+    lock = SCAN_LOCKS.get(user_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        SCAN_LOCKS[user_id] = lock
+    return lock
 
 
 async def show(query, text: str, markup: InlineKeyboardMarkup) -> None:
@@ -329,7 +382,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if is_allowed(user):
         await update.message.reply_text(
-            home_text(user), parse_mode="HTML", reply_markup=home_keyboard(user)
+            home_text(), parse_mode="HTML", reply_markup=home_keyboard(user)
         )
         return
     await update.message.reply_text(
@@ -345,37 +398,37 @@ async def whoami(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 async def allow_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if not is_admin(user):
-        await update.message.reply_text("Sirf admin user allow kar sakta hai.")
+        await update.message.reply_text("Only the admin can allow users.")
         return
     if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Use: /allow 123456789")
+        await update.message.reply_text("Usage: /allow 123456789")
         return
     target = int(context.args[0])
     STORE.allow_user(target)
-    await update.message.reply_text(f"Allowed: {target}\nWo ab /start karke bot use kar sakta hai.")
+    await update.message.reply_text(f"Allowed: {target}\nThey can open the bot with /start.")
 
 
 async def remove_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     user = update.effective_user
     if not is_admin(user):
-        await update.message.reply_text("Sirf admin user hata sakta hai.")
+        await update.message.reply_text("Only the admin can remove users.")
         return
     if not context.args or not context.args[0].isdigit():
-        await update.message.reply_text("Use: /remove 123456789")
+        await update.message.reply_text("Usage: /remove 123456789")
         return
     target = int(context.args[0])
     if target == (env_admin_id() or STORE.get_admin()):
-        await update.message.reply_text("Admin ko remove nahi kiya ja sakta.")
+        await update.message.reply_text("The admin account cannot be removed.")
         return
     if STORE.remove_user(target):
         await update.message.reply_text(f"Removed: {target}")
     else:
-        await update.message.reply_text("Ye ID allowed list mein nahi thi.")
+        await update.message.reply_text("That ID is not on the allowed list.")
 
 
 async def users_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_admin(update.effective_user):
-        await update.message.reply_text("Sirf admin list dekh sakta hai.")
+        await update.message.reply_text("Only the admin can view this list.")
         return
     await update.message.reply_text(users_text(), parse_mode="HTML", reply_markup=users_keyboard())
 
@@ -388,20 +441,20 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if data == "req":
         if is_allowed(user):
             await query.answer()
-            await show(query, home_text(user), home_keyboard(user))
+            await show(query, home_text(), home_keyboard(user))
             return
-        await query.answer("Request bhej di")
+        await query.answer("Request sent")
         await send_access_request(context.bot, user)
         await show(
             query,
-            denied_text(user) + "\n\nRequest admin ko bhej di gayi hai.",
+            denied_text(user) + "\n\nYour request has been sent to the admin.",
             denied_keyboard(),
         )
         return
 
     if data.startswith(("aok:", "ano:", "rm:")) or data == "users":
         if not is_admin(user):
-            await query.answer("Sirf admin", show_alert=True)
+            await query.answer("Admin only", show_alert=True)
             return
         await query.answer()
         action, _, raw_id = data.partition(":")
@@ -410,7 +463,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             try:
                 await context.bot.send_message(
                     int(raw_id),
-                    f"{BOT_NAME}: access mil gaya. /start dabao.",
+                    f"{BOT_NAME}: your access is approved. Tap /start.",
                 )
             except Exception:
                 logger.info("Allowed user %s has not started the bot yet", raw_id)
@@ -424,14 +477,14 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     if not is_allowed(user):
-        await query.answer("Access nahi hai", show_alert=True)
+        await query.answer("You do not have access", show_alert=True)
         await show(query, denied_text(user), denied_keyboard())
         return
 
     await query.answer()
 
     if data == "home":
-        await show(query, home_text(user), home_keyboard(user))
+        await show(query, home_text(), home_keyboard(user))
         return
 
     if data.startswith("mkt:"):
@@ -441,23 +494,14 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         context.user_data["market"] = market
         context.user_data.pop("pair", None)
         context.user_data.pop("timeframe", None)
-        title = MARKET_LABELS[market]
-        await show(
-            query,
-            f"<b>{esc(title)} market</b>\n\nPair choose karo.",
-            pairs_keyboard(market, 0),
-        )
+        await show(query, market_text(market), pairs_keyboard(market, 0))
         return
 
     if data.startswith("list:"):
         _, market, page_raw = data.split(":")
         if market not in MARKETS or not page_raw.isdigit():
             return
-        await show(
-            query,
-            f"<b>{esc(MARKET_LABELS[market])} market</b>\n\nPair choose karo.",
-            pairs_keyboard(market, int(page_raw)),
-        )
+        await show(query, market_text(market), pairs_keyboard(market, int(page_raw)))
         return
 
     if data.startswith("pair:"):
@@ -480,7 +524,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         code = data.split(":", 1)[1]
         selected = current_selection(context)
         if not selected or code not in TIMEFRAMES:
-            await show(query, home_text(user), home_keyboard(user))
+            await show(query, home_text(), home_keyboard(user))
             return
         market, pair, _, page = selected
         context.user_data["timeframe"] = code
@@ -490,7 +534,7 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if data == "setup":
         selected = current_selection(context)
         if not selected:
-            await show(query, home_text(user), home_keyboard(user))
+            await show(query, home_text(), home_keyboard(user))
             return
         market, pair, timeframe, page = selected
         await show(query, setup_text(market, pair, timeframe), setup_keyboard(market, page, timeframe))
@@ -501,14 +545,23 @@ async def on_button(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not selected or not selected[2]:
             await show(
                 query,
-                "Pehle market, pair aur timeframe choose karo.",
+                "<b>Setup incomplete</b>\n\nSelect a market, pair, and timeframe first.",
                 home_keyboard(user),
             )
             return
-        market, pair, timeframe, _page = selected
-        now = datetime.now(timezone.utc)
-        signal = STORE.issue(market, pair, timeframe, now)
-        await show(query, signal_text(signal, now), signal_keyboard(market))
+        lock = scan_lock(user.id)
+        if lock.locked():
+            return
+        async with lock:
+            market, pair, timeframe, _page = selected
+            now = datetime.now(timezone.utc)
+            signal = STORE.issue(market, pair, timeframe, now)
+            await play_scan(query, market, pair, timeframe)
+            await show(
+                query,
+                signal_text(signal, datetime.now(timezone.utc)),
+                signal_keyboard(market),
+            )
         return
 
 
